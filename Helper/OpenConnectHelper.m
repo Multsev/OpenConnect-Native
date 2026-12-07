@@ -32,6 +32,8 @@ typedef NS_ENUM(NSInteger, HelperMode) { HelperModeDiscover, HelperModeConnect }
 @property BOOL authenticationRejected;
 @property BOOL timedOut;
 @property BOOL authenticationComplete;
+@property (copy) NSString *gatewaySignal;
+@property NSNumber *gatewayCode;
 @property BOOL tunnelEstablished;
 @property BOOL sessionFinished;
 @property NSString *stage;
@@ -86,7 +88,7 @@ static NSString *stringValue(const char *value) {
 
 // Select the active physical uplink in macOS service order. Resolve this for
 // every socket so a reconnect follows Wi-Fi/Ethernet changes, including redirects.
-static unsigned int physicalUplinkIndex(void) {
+static NSDictionary *physicalUplink(void) {
     NSDictionary *setup = CFBridgingRelease(SCDynamicStoreCopyValue(NULL, CFSTR("Setup:/Network/Global/IPv4")));
     for (NSString *service in setup[@"ServiceOrder"]) {
         NSString *key = [NSString stringWithFormat:@"State:/Network/Service/%@/IPv4", service];
@@ -94,9 +96,9 @@ static unsigned int physicalUplinkIndex(void) {
         NSString *name = state[@"InterfaceName"];
         if (![name isKindOfClass:NSString.class] || ![name hasPrefix:@"en"] || ![state[@"Router"] length]) continue;
         unsigned int index = if_nametoindex(name.UTF8String);
-        if (index) return index;
+        if (index) return state;
     }
-    return 0;
+    return nil;
 }
 
 static BOOL bindTransportSocket(int fd, unsigned int index) {
@@ -124,8 +126,10 @@ static BOOL bindTransportSocket(int fd, unsigned int index) {
 
 static void protect_transport_socket(void *data, int fd) {
     // This affects only OpenConnect transport sockets, never another VPN's routes.
-    if (!bindTransportSocket(fd, physicalUplinkIndex())) {
+    NSString *name = physicalUplink()[@"InterfaceName"];
+    if (!bindTransportSocket(fd, name ? if_nametoindex(name.UTF8String) : 0)) {
         HelperSession *session = (__bridge HelperSession *)data;
+        session.gatewaySignal = @"interfaceBind";
         [session writeState:@"failed" message:@"Не удалось привязать соединение со шлюзом к внешнему интерфейсу" groups:@[]];
         shutdown(fd, SHUT_RDWR);
     }
@@ -137,6 +141,7 @@ static int process_auth_form(void *data, struct oc_auth_form *form) {
 
 static int validate_peer_certificate(void *data, const char *reason) {
     HelperSession *session = (__bridge HelperSession *)data;
+    session.gatewaySignal = @"certificate";
     const char *hash = openconnect_get_peer_cert_hash(session.vpn);
     NSString *message = [NSString stringWithFormat:@"Server certificate validation failed (%s). Fingerprint: %s", reason ?: "unknown", hash ?: "unavailable"];
     [session writeState:@"failed" message:message groups:@[]];
@@ -144,7 +149,16 @@ static int validate_peer_certificate(void *data, const char *reason) {
 }
 
 static void progress_callback(void *data, int level, const char *format, ...) {
-    (void)level;
+    HelperSession *session = (__bridge HelperSession *)data;
+    // Match library templates before interpolation. Never retain protocol text.
+    if (format && !session.authenticationComplete && level <= PRG_INFO) {
+        NSString *pattern = [NSString stringWithUTF8String:format];
+        if ([pattern hasPrefix:@"getaddrinfo failed for host"]) session.gatewaySignal = @"dns";
+        else if ([pattern hasPrefix:@"Failed to connect to %s%s%s:"]) session.gatewaySignal = @"tcp";
+        else if ([pattern hasPrefix:@"SSL connection failure"]) session.gatewaySignal = @"tls";
+        else if ([pattern hasPrefix:@"Error reading HTTP response"] ||
+                 [pattern hasPrefix:@"Failed to parse HTTP response"]) session.gatewaySignal = @"http";
+    }
     va_list arguments;
     va_start(arguments, format);
     char *rendered = NULL;
@@ -209,6 +223,12 @@ static BOOL sessionWriteFailed(NSDictionary *payload, NSString *path, NSNumber *
             @"events": [self.stageEvents copy] ?: @[]
         }
     } mutableCopy];
+    if (self.gatewayCode && [state isEqualToString:@"failed"]) {
+        NSMutableDictionary *progress = [payload[@"progress"] mutableCopy];
+        progress[@"gatewayCode"] = self.gatewayCode;
+        progress[@"gatewaySignal"] = self.gatewaySignal ?: @"unknown";
+        payload[@"progress"] = progress;
+    }
     if (self.sessionExpiration) payload[@"sessionExpiration"] = self.sessionExpiration;
     if (self.idleTimeoutSeconds) payload[@"idleTimeoutSeconds"] = self.idleTimeoutSeconds;
     NSString *temporary = [self.statusPath stringByAppendingString:@".new"];
@@ -686,6 +706,15 @@ static void startStatsTimer(HelperSession *session) {
     dispatch_resume(session.statsTimer);
 }
 
+static BOOL removePreviousGatewayRoute(void) {
+    NSTask *task = [NSTask new];
+    task.executableURL = [NSURL fileURLWithPath:[installedRuntimeRoot() stringByAppendingPathComponent:@"vpnc-script"]];
+    task.arguments = @[@"gateway-remove"];
+    if (![task launchAndReturnError:nil]) return NO;
+    [task waitUntilExit];
+    return task.terminationStatus == 0;
+}
+
 static int runRequest(NSDictionary *originalRequest) {
     NSMutableDictionary *request = [originalRequest mutableCopy];
     if (!request[@"vpncScript"]) request[@"vpncScript"] = [installedRuntimeRoot() stringByAppendingPathComponent:@"vpnc-script"];
@@ -702,6 +731,10 @@ static int runRequest(NSDictionary *originalRequest) {
 
     int result = 0;
     if (atomic_load(&cancellationRequested)) goto finished;
+    if (request[@"peerUID"] && session.mode == HelperModeConnect && !removePreviousGatewayRoute()) {
+        [session writeState:@"failed" message:@"Не удалось очистить маршрут предыдущего VPN-сеанса" groups:@[]];
+        result = 81; goto finished;
+    }
     if (openconnect_init_ssl()) { [session writeState:@"failed" message:@"Не удалось инициализировать TLS" groups:@[]]; result = 70; goto finished; }
     session.vpn = openconnect_vpninfo_new("AnyConnect", validate_peer_certificate, NULL, process_auth_form, progress_callback, (__bridge void *)session);
     if (!session.vpn) { [session writeState:@"failed" message:@"Не удалось создать VPN-контекст" groups:@[]]; result = 71; goto finished; }
@@ -720,6 +753,7 @@ static int runRequest(NSDictionary *originalRequest) {
     if (session.disconnectRequested || session.timedOut || atomic_load(&cancellationRequested)) goto finished;
     if (session.mode == HelperModeDiscover) goto finished;
     if (auth) {
+        session.gatewayCode = @(auth);
         // A transport failure after sending OTP is not proof of rejected credentials.
         // Only an explicit rejected authentication form sets authenticationRejected.
         NSString *message = session.timedOut ? @"Authentication timed out" : (session.authenticationRejected ? @"The gateway rejected the credentials or one-time code; automatic retry is disabled" : [NSString stringWithFormat:@"Авторизация не завершена: ошибка обмена со шлюзом (код OpenConnect: %d)", auth]);
@@ -944,6 +978,13 @@ int main(int argc, const char *argv[]) {
         ignoreBrokenPipe();
         signal(SIGINT, stop_signal);
         signal(SIGTERM, stop_signal);
+        if (argc == 2 && strcmp(argv[1], "--uplink-router") == 0) {
+            NSString *router = physicalUplink()[@"Router"];
+            struct in_addr address;
+            if (!router || inet_pton(AF_INET, router.UTF8String, &address) != 1) return 1;
+            puts(router.UTF8String);
+            return 0;
+        }
         if (argc == 1) return runDaemon();
         if (argc != 2) return 64;
         NSString *requestPath = [NSString stringWithUTF8String:argv[1]];

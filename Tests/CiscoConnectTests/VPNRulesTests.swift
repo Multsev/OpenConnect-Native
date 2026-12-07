@@ -1168,6 +1168,28 @@ final class VPNRulesTests: XCTestCase {
         XCTAssertNil(info["receivedBytes"])
     }
 
+    @MainActor
+    func testFailedGatewayEventSurvivesRestartWithoutProtocolText() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = makeCancellationModel(RecordingTunnelClient())
+        let journal = VPNSessionJournal(directory: directory)
+        let controller = AutomationController(model: model, journal: journal)
+        let progress = VPNConnectionProgress(propertyList: ["stage": "contacting", "stageStartedAt": 123.0,
+                                                            "gatewayCode": NSNumber(value: -5), "gatewaySignal": "dns"])
+        let attempt = UUID()
+        model.status = TunnelStatus(state: .failed, message: "private.example", attemptID: attempt, progress: progress)
+        let response = await controller.handle(Data(#"{"command":"logs"}"#.utf8))
+        let logs = try XCTUnwrap(JSONSerialization.jsonObject(with: response) as? [String: Any])
+        XCTAssertEqual((logs["events"] as? [[String: Any]])?.last?["gatewayCode"] as? Int, -5)
+        await journal.flush()
+        let saved = VPNSessionJournal(directory: directory)
+        XCTAssertEqual(saved.snapshot().last?["gatewaySignal"] as? String, "dns")
+        XCTAssertEqual(saved.events.last?.attempt, attempt)
+        let bytes = try Data(contentsOf: directory.appendingPathComponent("sessions.json"))
+        XCTAssertFalse(String(decoding: bytes, as: UTF8.self).contains("private.example"))
+    }
+
     func testSessionJournalPersistsBoundsAndExpiresWithoutSecrets() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

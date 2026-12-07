@@ -6,6 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from vpnc_gateway_routes import managed_script
 from check_publication import findings, leaks, private_terms
 
 APP = "OpenConnect Native.app"
@@ -67,7 +68,10 @@ def audit(root):
                     source = os.environ.get("VPNC_SCRIPT") or subprocess.check_output(["brew","--prefix"], text=True).strip() + "/etc/vpnc/vpnc-script"
                 else:
                     source = os.environ.get("OPENCONNECT_LICENSE") or subprocess.check_output(["brew","--prefix","openconnect"], text=True).strip() + "/COPYING.LGPL"
-                if data != Path(source).read_bytes():
+                expected = Path(source).read_bytes()
+                if item == UPSTREAM:
+                    expected = managed_script(expected)
+                if data != expected:
                     raise ValueError("Unexpected third-party resource")
         seen.add(name)
     if required - seen or not libs:

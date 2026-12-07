@@ -108,6 +108,18 @@ int main(void) {
         assert([diagnostics[@"events"] count] >= 2);
         NSSet *allowedKeys = [NSSet setWithArray:@[@"stage", @"stageStartedAt", @"events"]];
         assert([[NSSet setWithArray:[diagnostics allKeys]] isEqual:allowedKeys]);
+        progress_callback((__bridge void *)session, PRG_ERR, "getaddrinfo failed for host '%s': %s", "private.example", "fixture");
+        session.gatewayCode = @(-5);
+        [session writeState:@"failed" message:@"fixture" groups:@[]];
+        NSDictionary *failure = [NSDictionary dictionaryWithContentsOfFile:session.statusPath][@"progress"];
+        assert([failure[@"gatewaySignal"] isEqual:@"dns"]);
+        assert([failure[@"gatewayCode"] intValue] == -5);
+        assert(![failure.description containsString:@"private.example"]);
+        // The per-address TCP failure is informational even when it ends the exchange.
+        progress_callback((__bridge void *)session, PRG_INFO, "Failed to connect to %s%s%s:%s: %s",
+                          "", "private.example", "", "443", "Network is unreachable");
+        progress_callback((__bridge void *)session, PRG_ERR, "Failed to connect to host %s", "private.example");
+        assert([session.gatewaySignal isEqual:@"tcp"]);
         [NSFileManager.defaultManager removeItemAtPath:directory error:nil];
         puts("Helper cancellation verified: startup, OTP, authentication form.");
     }
