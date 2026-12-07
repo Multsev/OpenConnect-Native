@@ -34,18 +34,24 @@ final class AutomationController {
 
     func recordState() {
         let stage = model.status.progress?.stage.rawValue ?? ""
-        let key = "\(model.status.attemptID?.uuidString ?? ""):\(model.status.state.rawValue):\(stage):\(model.errorMessage != nil)"
+        let failure = model.status.state == .failed ? model.status.progress?.gatewayFailure : nil
+        let key = "\(model.status.attemptID?.uuidString ?? ""):\(model.status.state.rawValue):\(stage):\(model.errorMessage != nil):\(failure?.code.description ?? ""):\(failure?.signal.rawValue ?? "")"
         guard key != lastEvent else { return }
         lastEvent = key
         if let attempt = model.status.attemptID { lastAttempt = attempt }
         if model.status.state == .connected, connectedAt == nil { connectedAt = Date() }
         if model.status.state != .connected { connectedAt = nil }
         journal.append(state: model.status.state, stage: model.status.progress?.stage,
-                       attempt: model.status.attemptID ?? lastAttempt, appSession: appSession, hasError: model.errorMessage != nil)
+                       attempt: model.status.attemptID ?? lastAttempt, appSession: appSession, hasError: model.errorMessage != nil, gatewayFailure: failure)
         if model.status.state == .disconnected { lastAttempt = nil }
-        events.append(["time": ISO8601DateFormatter().string(from: Date()),
+        var event: [String: Any] = ["time": ISO8601DateFormatter().string(from: Date()),
                        "state": model.status.state.rawValue, "stage": stage,
-                       "hasError": model.errorMessage != nil])
+                       "hasError": model.errorMessage != nil]
+        if let failure {
+            event["gatewayCode"] = failure.code
+            event["gatewaySignal"] = failure.signal.rawValue
+        }
+        events.append(event)
         events = Array(events.suffix(200))
     }
 

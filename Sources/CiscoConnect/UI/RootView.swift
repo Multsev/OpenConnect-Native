@@ -26,10 +26,11 @@ struct RootView: View {
                 aboutView
             } else {
                 VStack(alignment: .leading, spacing: 12) {
-                    if showsProfileSettings || needsConfiguration {
+                    if displaysProfileSettings {
                         ProfileSettingsView(model: model) {
-                            if model.saveProfileSettings() { showsProfileSettings = false }
+                            if model.status.state.locksProfileFields || model.saveProfileSettings() { showsProfileSettings = false }
                         }
+                        .onAppear { showsProfileSettings = true }
                     } else {
                         header
                         statusView
@@ -67,12 +68,16 @@ struct RootView: View {
 
     var panelWidth: CGFloat {
         if showsConnectionDetails { return 400 }
-        if !showsAbout && (showsProfileSettings || needsConfiguration) { return 360 }
+        if !showsAbout && displaysProfileSettings { return 360 }
         return 320
     }
 
+    private var displaysProfileSettings: Bool {
+        model.status.state != .otpRequired && (showsProfileSettings || needsConfiguration)
+    }
+
     var needsConfiguration: Bool {
-        !model.isLoadingSavedPassword && !model.hasConfiguredProfile
+        !model.status.state.locksProfileFields && !model.isLoadingSavedPassword && !model.hasConfiguredProfile
     }
 
     private var header: some View {

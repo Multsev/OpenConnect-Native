@@ -34,6 +34,16 @@ struct VPNConnectionProgress: Equatable, Sendable {
     }
 
     let stage: Stage
+    enum GatewaySignal: String, Codable, Sendable {
+        case dns, tcp, tls, http, interfaceBind, certificate, unknown
+    }
+
+    struct GatewayFailure: Codable, Equatable, Sendable {
+        let code: Int32
+        let signal: GatewaySignal
+    }
+
+    let gatewayFailure: GatewayFailure?
     let startedAt: Date
     let events: [Event]
 
@@ -52,6 +62,9 @@ struct VPNConnectionProgress: Equatable, Sendable {
               let raw = propertyList["stage"] as? String, let stage = Stage(rawValue: raw),
               let timestamp = propertyList["stageStartedAt"] as? Double,
               timestamp.isFinite, timestamp > 0 else { return nil }
+        gatewayFailure = (propertyList["gatewayCode"] as? Int32).map {
+            GatewayFailure(code: $0, signal: GatewaySignal(rawValue: propertyList["gatewaySignal"] as? String ?? "") ?? .unknown)
+        }
         self.stage = stage
         startedAt = Date(timeIntervalSince1970: timestamp)
         events = (propertyList["events"] as? [[String: Any]] ?? []).suffix(20).compactMap {

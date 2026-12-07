@@ -8,6 +8,7 @@ final class VPNSessionJournal {
         let attempt: UUID?
         let state: String
         let stage: String
+        let gatewayFailure: VPNConnectionProgress.GatewayFailure?
         let hasError: Bool
     }
     static var directory: URL {
@@ -35,9 +36,9 @@ final class VPNSessionJournal {
         } catch { storageAvailable = false }
     }
 
-    func append(state: TunnelState, stage: VPNConnectionProgress.Stage?, attempt: UUID?, appSession: UUID, hasError: Bool, now: Date = Date()) {
+    func append(state: TunnelState, stage: VPNConnectionProgress.Stage?, attempt: UUID?, appSession: UUID, hasError: Bool, gatewayFailure: VPNConnectionProgress.GatewayFailure? = nil, now: Date = Date()) {
         events.append(Event(time: now, appSession: appSession, attempt: attempt, state: state.rawValue,
-                            stage: stage?.rawValue ?? "", hasError: hasError))
+                            stage: stage?.rawValue ?? "", gatewayFailure: gatewayFailure, hasError: hasError))
         prune(now: now)
         persist()
     }
@@ -47,8 +48,13 @@ final class VPNSessionJournal {
         prune(now: now)
         if oldCount != events.count { persist() }
         return events.map {
-            ["time": ISO8601DateFormatter().string(from: $0.time), "appSessionID": $0.appSession.uuidString,
+            var row: [String: Any] = ["time": ISO8601DateFormatter().string(from: $0.time), "appSessionID": $0.appSession.uuidString,
              "attemptID": $0.attempt?.uuidString ?? "", "state": $0.state, "stage": $0.stage, "hasError": $0.hasError]
+            if let failure = $0.gatewayFailure {
+                row["gatewayCode"] = failure.code
+                row["gatewaySignal"] = failure.signal.rawValue
+            }
+            return row
         }
     }
 

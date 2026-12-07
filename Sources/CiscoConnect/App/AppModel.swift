@@ -151,7 +151,9 @@ final class AppModel {
 
     func saveProfileSettings() -> Bool {
         guard hasConfiguredProfile else {
-            errorMessage = "Заполните шлюз, логин и пароль в настройках подключения"
+            if profile.safeGateway == nil { errorMessage = "Введите HTTPS-адрес шлюза" }
+            else if profile.normalized().username.isEmpty { errorMessage = "Введите логин" }
+            else { errorMessage = "Введите пароль" }
             return false
         }
         do {
