@@ -749,7 +749,13 @@ final class VPNRulesTests: XCTestCase {
             }
         }
         model.profile = VPNProfile()
+        model.password = ""
         model.errorMessage = nil
+        for state in [TunnelState.connecting, .authenticating, .otpRequired, .connected, .disconnecting] {
+            model.status.state = state
+            XCTAssertFalse(RootView(model: model).needsConfiguration)
+        }
+        model.status.state = .disconnected
         XCTAssertTrue(RootView(model: model).needsConfiguration)
         XCTAssertFalse(model.saveProfileSettings())
         let host = NSHostingView(rootView: RootView(model: model))
@@ -763,6 +769,40 @@ final class VPNRulesTests: XCTestCase {
         XCTAssertTrue(model.saveProfileSettings())
         XCTAssertFalse(RootView(model: model).needsConfiguration)
         XCTAssertNil(model.errorMessage)
+    }
+
+    @MainActor
+    func testFirstPasswordEntryStaysOpenAndOTPReplacesSettings() async throws {
+        let model = makeCancellationModel(RecordingTunnelClient())
+        model.profile.username = "new-test-user"
+        XCTAssertFalse(model.hasStoredPassword)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 250),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        let host = NSHostingView(rootView: RootView(model: model))
+        window.contentView = host
+        func field(_ view: NSView, named name: String) -> NSTextField? {
+            if let text = view as? NSTextField, text.placeholderString == name { return text }
+            return view.subviews.lazy.compactMap { field($0, named: name) }.first
+        }
+        func render() async throws {
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(50))
+            host.layoutSubtreeIfNeeded()
+        }
+        try await render()
+        let password = try XCTUnwrap(field(host, named: "Пароль"))
+        XCTAssertTrue(password.isEditable)
+        password.stringValue = "x"
+        password.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: password))
+        try await render()
+        XCTAssertEqual(model.password, "x")
+        XCTAssertTrue(field(host, named: "Пароль") === password)
+        model.status.state = .otpRequired
+        model.password = ""
+        try await render()
+        XCTAssertNotNil(field(host, named: "Код OTP"))
+        XCTAssertNil(field(host, named: "Пароль"))
+        withExtendedLifetime(window) {}
     }
 
     @MainActor

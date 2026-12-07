@@ -3,6 +3,7 @@ import Foundation
 /// Short, fixed labels keep server diagnostics out of the compact status row.
 enum VPNErrorSummary {
     static func text(for message: String) -> String {
+        if ["Введите HTTPS-адрес шлюза", "Введите логин", "Введите пароль"].contains(message) { return message }
         let text = message.lowercased()
         if text.contains("заполните") { return "Заполните настройки" }
         if text.contains("отключ") && text.contains("подтверд") {
